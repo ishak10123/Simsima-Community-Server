@@ -1,0 +1,21 @@
+name = "simsima-community-gateway"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+
+# Create once with: npx wrangler kv namespace create AUTH_KV
+# Then replace `id` below with the printed namespace ID before `npx wrangler deploy`.
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "REPLACE_WITH_YOUR_AUTH_KV_NAMESPACE_ID"
+
+[vars]
+SIMSIMA_PACKS_REPO = "ishak10123/Simsima-Community-Packs"
+SIMSIMA_PACKS_BRANCH = "main"
+SIMSIMA_STAGING_RELEASE_ID = "466711260"
+SIMSIMA_ADMIN_GITHUB_IDS = "206228427,350765816"
+SIMSIMA_MAX_PACK_BYTES = "16777216"
+# Set via `npx wrangler secret put ...`:
+# - SIMSIMA_GITHUB_CLIENT_ID
+# - SIMSIMA_GITHUB_CLIENT_SECRET
+# - SIMSIMA_SESSION_SECRET
+# - SIMSIMA_REPO_TOKEN   (Fine-grained PAT or installation token scoped to Simsima-Community-Packs only: Contents R/W, Pull requests R/W, Issues W)
