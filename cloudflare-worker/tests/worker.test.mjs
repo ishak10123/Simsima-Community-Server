@@ -349,3 +349,63 @@ test("publishSubmission streams asset to staging release and dispatches workflow
   const repData = await repRes.json();
   assert.equal(repData.issue_number, 7);
 });
+
+test("new contributor sees published_immediately=true when auto_publish_new_authors is enabled", async () => {
+  const env = makeEnv();
+  const worker = createWorkerHandler({
+    fetchImpl: async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith("/config/authors.json")) {
+        return new Response(
+          JSON.stringify({ schema_version: 1, auto_publish_new_authors: true, authors: {} }),
+          { status: 200 }
+        );
+      }
+      if (urlStr.includes("/releases/466711260/assets")) {
+        await new Response(init.body).arrayBuffer();
+        return new Response(JSON.stringify({ id: 99002 }), { status: 201 });
+      }
+      if (urlStr.endsWith("/dispatches")) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const newToken = await signSessionToken(
+    {
+      jti: "j_newuser",
+      iat: now,
+      exp: now + 3600,
+      author_id: "gh_4004",
+      github_user_id: 4004,
+      github_login: "newauthor",
+      display_name: "New Author",
+      trust_tier: "new",
+    },
+    env.SIMSIMA_SESSION_SECRET
+  );
+
+  const form = new FormData();
+  form.set("title", "تعريب مساهم جديد");
+  form.set(
+    "file",
+    new File([JSON.stringify({ format: "simsima.translation_pack" })], "pack.json", {
+      type: "application/json",
+    })
+  );
+  const res = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/packs", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${newToken}` },
+      body: form,
+    }),
+    env
+  );
+  assert.equal(res.status, 202);
+  const data = await res.json();
+  assert.equal(data.status, "queued");
+  assert.equal(data.published_immediately, true);
+  assert.ok(String(data.message || "").includes("خلال ثوان"));
+});

@@ -6,7 +6,7 @@ compatibility_date = "2025-10-01"
 # Then replace `id` below with the printed namespace ID before `npx wrangler deploy`.
 [[kv_namespaces]]
 binding = "AUTH_KV"
-id = "REPLACE_WITH_YOUR_AUTH_KV_NAMESPACE_ID"
+id = "55989b17146641f0814fa44782f16f3b"
 
 [vars]
 SIMSIMA_PACKS_REPO = "ishak10123/Simsima-Community-Packs"

@@ -208,12 +208,11 @@ function githubHeaders(token, accept = "application/vnd.github+json") {
   return headers;
 }
 
-async function fetchAuthorTrustTier(githubUserId, env, fetchImpl) {
+async function fetchAuthorPolicy(githubUserId, env, fetchImpl) {
   const { repoSlug, branch, adminIds } = getRepoConfig(env);
   const uidStr = String(githubUserId);
-  if (adminIds.has(uidStr)) {
-    return "moderator";
-  }
+  let trustTier = adminIds.has(uidStr) ? "moderator" : "new";
+  let autoPublishNewAuthors = false;
   const rawUrl = `https://raw.githubusercontent.com/${repoSlug}/${branch}/config/authors.json`;
   try {
     const resp = await fetchImpl(rawUrl, {
@@ -221,17 +220,25 @@ async function fetchAuthorTrustTier(githubUserId, env, fetchImpl) {
     });
     if (resp.ok) {
       const cfg = await resp.json();
-      const tier = String(cfg?.authors?.[uidStr]?.trust_tier || "")
-        .trim()
-        .toLowerCase();
-      if (["new", "trusted", "moderator", "banned"].includes(tier)) {
-        return tier;
+      autoPublishNewAuthors = Boolean(cfg?.auto_publish_new_authors);
+      if (trustTier !== "moderator") {
+        const tier = String(cfg?.authors?.[uidStr]?.trust_tier || "")
+          .trim()
+          .toLowerCase();
+        if (["new", "trusted", "moderator", "banned"].includes(tier)) {
+          trustTier = tier;
+        }
       }
     }
   } catch {
-    // Fall back safely to "new"
+    // Fall back safely to defaults
   }
-  return "new";
+  return { trustTier, autoPublishNewAuthors };
+}
+
+async function fetchAuthorTrustTier(githubUserId, env, fetchImpl) {
+  const policy = await fetchAuthorPolicy(githubUserId, env, fetchImpl);
+  return policy.trustTier;
 }
 
 async function resolveStagingReleaseId(env, fetchImpl) {
@@ -293,12 +300,14 @@ async function requireAuthenticatedAuthor(request, env, fetchImpl) {
   if (!payload) {
     return { error: errorResponse("Invalid or expired session token.", 401) };
   }
-  const trustTier = await fetchAuthorTrustTier(payload.github_user_id, env, fetchImpl);
+  const policy = await fetchAuthorPolicy(payload.github_user_id, env, fetchImpl);
+  const trustTier = policy.trustTier;
   if (trustTier === "banned") {
     return { error: errorResponse("Contributor account is banned.", 403) };
   }
   return {
     session: payload,
+    auto_publish_new_authors: policy.autoPublishNewAuthors,
     author: {
       author_id: String(payload.author_id || `gh_${payload.github_user_id}`),
       github_user_id: Number(payload.github_user_id),
@@ -826,7 +835,9 @@ async function handlePublishSubmission(request, env, fetchImpl, targetPackId = "
     return errorResponse(`Failed to trigger GitHub validation workflow (${dispatchResp.status}).`, 502);
   }
 
-  const willAutoPublish = ["trusted", "moderator"].includes(auth.author.trust_tier);
+  const willAutoPublish =
+    ["trusted", "moderator"].includes(auth.author.trust_tier) ||
+    Boolean(auth.auto_publish_new_authors);
   if (env.AUTH_KV) {
     await env.AUTH_KV.put(
       `sub:${submissionId}`,
