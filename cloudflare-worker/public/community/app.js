@@ -221,6 +221,16 @@ async function game(g) {
             }),
         ),
       );
+    if (!pack.pending_mirror) {
+      card.append(act("إبلاغ عن مشكلة", async () => {
+        const reason = await promptUser("إبلاغ عن مشكلة في التعريب", "اكتب سبب البلاغ.", "");
+        if (!reason) return;
+        await api("/v1/packs/" + encodeURIComponent(pack.pack_id) + "/report", "POST", {
+          reason, version_number: ver.version_number,
+        });
+        note("تم استلام البلاغ.");
+      }));
+    }
     view.append(card);
   }
 }
