@@ -355,12 +355,21 @@ async function project(id) {
       share.hash = "share=" + res.token;
       const field = el("input", undefined, "sharebox");
       field.readOnly = true;
+      field.setAttribute("aria-label", "رابط مشاركة الإصدار");
       field.value = share.href;
       note("رابط صالح 7 أيام. يمكن لمن يحمله تنزيل هذا الإصدار. ");
       status.append(
         field,
         act("نسخ الرابط", async () => {
-          await navigator.clipboard.writeText(field.value);
+          field.focus();
+          field.select();
+          try {
+            await navigator.clipboard.writeText(field.value);
+          } catch {
+            if (!document.execCommand("copy")) {
+              throw Error("الرابط محدّد. اضغط Ctrl+C لنسخه.");
+            }
+          }
         }),
       );
       field.select();
