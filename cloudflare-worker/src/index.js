@@ -639,6 +639,9 @@ async function handleListGamePacks(request, env, fetchImpl, encodedGameId) {
   }
   const data = await resp.json();
   let packs = Array.isArray(data?.packs) ? data.packs : [];
+  if (env.PROJECTS && packs.some(pack => pack.pack_id?.startsWith("sc_"))) {
+    packs = (await visiblePacks(env, gameId, packs)).filter(pack => !pack.pending_mirror);
+  }
   if (targetLang) {
     packs = packs.filter(
       (p) => String(p?.target_lang || "").trim().toLowerCase() === targetLang
@@ -655,6 +658,11 @@ async function handleDownloadPack(request, env, fetchImpl, encodedPackId) {
   const { repoSlug, branch } = getRepoConfig(env);
   const url = new URL(request.url);
   let version = Number(url.searchParams.get("version") || 0);
+  if (packId.startsWith("sc_")) {
+    const project = env.PROJECTS && await env.PROJECTS.prepare("SELECT selected FROM projects WHERE id=? AND visibility='public'").bind(packId).first();
+    if (!project || (version && project.selected!==version)) return errorResponse("Pack not found.",404);
+    version = project.selected;
+  }
   if (!version || version < 1) {
     const metaResp = await fetchImpl(
       `https://raw.githubusercontent.com/${repoSlug}/${branch}/packs/${packId}/metadata.json`,
@@ -686,7 +694,7 @@ async function handleDownloadPack(request, env, fetchImpl, encodedPackId) {
     status: 200,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "public, max-age=300",
+      "cache-control": packId.startsWith("sc_") ? "no-store" : "public, max-age=300",
       "content-disposition": `attachment; filename="${packId}-v${version}.json"`,
     },
   });

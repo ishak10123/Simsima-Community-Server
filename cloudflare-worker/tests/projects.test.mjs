@@ -250,6 +250,8 @@ test("two accounts, immutable versions, private downloads, revocation and public
   assert.equal((await call(path + "/versions/1/file")).status, 404);
   assert.deepEqual((await (await call("/v2/game?game=demo")).json()).packs, []);
   assert.deepEqual((await (await call("/v2/catalog")).json()).games, []);
+  assert.deepEqual((await (await call("/v1/games/demo/packs")).json()).packs, []);
+  assert.equal((await call("/v1/packs/"+id+"/download?version=1")).status,404);
   assert.deepEqual((await (await call("/v2/publications")).json()).items, [
     { id, withdrawn: true },
   ]);
