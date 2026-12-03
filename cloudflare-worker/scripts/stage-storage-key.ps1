@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][Guid]$ExpectedVersion)
+param([Parameter(Mandatory)][Guid]$ExpectedVersion, [Security.SecureString]$StorageKey)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $wrangler = (Resolve-Path 'node_modules/wrangler/bin/wrangler.js').Path
@@ -13,15 +13,19 @@ function Write-StageState([string]$state) {
 $step = 'input'
 Write-StageState 'waiting-for-key'
 try {
-    $Host.UI.RawUI.WindowTitle = 'Simsima - private storage setup'
-    Write-Host 'Paste the Supabase backend secret for simsima-storage-test and press Enter.'
-    Write-Host 'Input is hidden. Only a new test object will be written and deleted.'
+    if (-not $StorageKey) {
+        $Host.UI.RawUI.WindowTitle = 'Simsima - private storage setup'
+        Write-Host 'Paste the Supabase backend secret for simsima-storage-test and press Enter.'
+        Write-Host 'Input is hidden. Only a new test object will be written and deleted.'
+    }
     while ($true) {
-        $protected = Read-Host 'SUPABASE_STORAGE_KEY' -AsSecureString
+        if ($StorageKey) { $protected = $StorageKey.Copy() }
+        else { $protected = Read-Host 'SUPABASE_STORAGE_KEY' -AsSecureString }
         $credential = [PSCredential]::new('storage', $protected)
         $key = $credential.GetNetworkCredential().Password.Trim()
         if ($key -match '^sb_secret_[a-zA-Z0-9_-]+$') { break }
         $protected.Dispose()
+        if ($StorageKey) { throw 'Invalid storage key format.' }
         Write-Host 'Copy the full value beginning with sb_secret_ from Settings > API Keys > Secret keys. Press Ctrl+C to cancel.'
     }
     $step = 'private-storage-test'
