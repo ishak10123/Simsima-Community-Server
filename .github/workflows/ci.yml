@@ -27,5 +27,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run Cloudflare Worker unit tests
+      - name: Install locked Worker test dependencies
+        working-directory: cloudflare-worker
+        run: npm ci
+      - name: Test Worker and project isolation
         run: node --test cloudflare-worker/tests/*.test.mjs

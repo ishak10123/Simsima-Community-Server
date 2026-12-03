@@ -6,6 +6,10 @@
  * while translation packs and indexes live directly in GitHub.
  */
 
+import { projectApi, cleanupFiles } from "./projects.js";
+import { InputError } from "./pack.js";
+import { visibleGames, visiblePacks } from "./discovery.js";
+
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
@@ -349,6 +353,8 @@ async function handleGithubStart(request, env) {
   const flowId = `flow_${randomHex(16)}`;
   const pollSecret = randomHex(24);
   const state = randomHex(20);
+  const verifier = randomHex(32);
+  const challenge = bytesToB64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const pollSecretHash = await sha256Hex(pollSecret);
   const expiresAt = new Date(Date.now() + OAUTH_FLOW_TTL_SECONDS * 1000).toISOString();
 
@@ -357,6 +363,7 @@ async function handleGithubStart(request, env) {
     JSON.stringify({
       status: "pending",
       poll_secret_hash: pollSecretHash,
+      verifier,
       state,
       expires_at: expiresAt,
     }),
@@ -371,6 +378,8 @@ async function handleGithubStart(request, env) {
   const params = new URLSearchParams({
     client_id: String(env.SIMSIMA_GITHUB_CLIENT_ID).trim(),
     redirect_uri: callbackUrl,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
     state,
   });
   return jsonResponse({
@@ -447,13 +456,14 @@ async function handleGithubCallback(request, env, fetchImpl) {
         client_secret: String(env.SIMSIMA_GITHUB_CLIENT_SECRET || "").trim(),
         code,
         redirect_uri: `${url.origin}/v1/auth/github/callback`,
+        ...(flow.verifier ? {code_verifier:flow.verifier} : {}),
       }),
     });
     const tokenData = await tokenResp.json();
     ghToken = String(tokenData?.access_token || "").trim();
     if (!tokenResp.ok || !ghToken) {
       return failFlow(
-        tokenData?.error_description || tokenData?.error || "GitHub token exchange failed.",
+        "GitHub token exchange failed.",
         502
       );
     }
@@ -520,7 +530,7 @@ async function handleGithubCallback(request, env, fetchImpl) {
     );
   } catch (err) {
     ghToken = "";
-    return failFlow(err?.message || "Unexpected OAuth error.", 502);
+    return failFlow("Unexpected OAuth error.", 502);
   }
 }
 
@@ -629,6 +639,9 @@ async function handleListGamePacks(request, env, fetchImpl, encodedGameId) {
   }
   const data = await resp.json();
   let packs = Array.isArray(data?.packs) ? data.packs : [];
+  if (env.PROJECTS && packs.some(pack => pack.pack_id?.startsWith("sc_"))) {
+    packs = (await visiblePacks(env, gameId, packs)).filter(pack => !pack.pending_mirror);
+  }
   if (targetLang) {
     packs = packs.filter(
       (p) => String(p?.target_lang || "").trim().toLowerCase() === targetLang
@@ -645,6 +658,11 @@ async function handleDownloadPack(request, env, fetchImpl, encodedPackId) {
   const { repoSlug, branch } = getRepoConfig(env);
   const url = new URL(request.url);
   let version = Number(url.searchParams.get("version") || 0);
+  if (packId.startsWith("sc_")) {
+    const project = env.PROJECTS && await env.PROJECTS.prepare("SELECT selected FROM projects WHERE id=? AND visibility='public'").bind(packId).first();
+    if (!project || (version && project.selected!==version)) return errorResponse("Pack not found.",404);
+    version = project.selected;
+  }
   if (!version || version < 1) {
     const metaResp = await fetchImpl(
       `https://raw.githubusercontent.com/${repoSlug}/${branch}/packs/${packId}/metadata.json`,
@@ -676,7 +694,8 @@ async function handleDownloadPack(request, env, fetchImpl, encodedPackId) {
     status: 200,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "public, max-age=300",
+      "cache-control": packId.startsWith("sc_") ? "no-store" : "public, max-age=300",
+      "content-disposition": `attachment; filename="${packId}-v${version}.json"`,
     },
   });
 }
@@ -738,6 +757,7 @@ async function handlePublishSubmission(request, env, fetchImpl, targetPackId = "
   }
 
   const cleanPackId = String(targetPackId || "").trim();
+  if (cleanPackId.startsWith("sc_")) return errorResponse("يتم تحديث هذا المشروع من مساحتي.",409);
   const title = String(form.get("title") || "").trim();
   const description = String(form.get("description") || "").trim();
   const releaseNotes = String(form.get("release_notes") || "").trim();
@@ -790,9 +810,8 @@ async function handlePublishSubmission(request, env, fetchImpl, targetPackId = "
     body: file.stream(),
   });
   if (!uploadResp.ok) {
-    const errText = await uploadResp.text();
     return errorResponse(
-      `Failed to stage pack upload on GitHub (${uploadResp.status}): ${errText.slice(0, 200)}`,
+      `Failed to stage pack upload on GitHub (${uploadResp.status}).`,
       502
     );
   }
@@ -924,6 +943,11 @@ async function handleReportPack(request, env, fetchImpl, encodedPackId) {
   }
 
   const { repoSlug } = getRepoConfig(env);
+  if (env.PROJECTS) {
+    const report = await env.PROJECTS.prepare("INSERT INTO reports(pack,reason,detail,created) VALUES(?,?,?,?) RETURNING id")
+      .bind(packId, reason.slice(0,200), details.slice(0,2000), new Date().toISOString()).first();
+    return jsonResponse({ok:true, report_id:report.id});
+  }
   const issueResp = await fetchImpl(`https://api.github.com/repos/${repoSlug}/issues`, {
     method: "POST",
     headers: {
@@ -957,10 +981,56 @@ async function handleReportPack(request, env, fetchImpl, encodedPackId) {
 
 export function createWorkerHandler({ fetchImpl = globalThis.fetch.bind(globalThis) } = {}) {
   return {
-    async fetch(request, env) {
+    async scheduled(event, env, ctx) {
+      if (env.PROJECTS) ctx.waitUntil(cleanupFiles(env, fetchImpl));
+    },
+    async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "") || "/";
       const method = request.method.toUpperCase();
+
+      if (path === "/community" || path.startsWith("/community/")) {
+        if (method !== "GET" || !env.ASSETS) return errorResponse("Not available",404);
+        const result = await env.ASSETS.fetch(request);
+        const headers = new Headers(result.headers);
+        headers.set("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'");
+        headers.set("referrer-policy","no-referrer");
+        headers.set("x-content-type-options","nosniff");
+        headers.set("permissions-policy","camera=(), microphone=(), geolocation=()");
+        return new Response(result.body,{status:result.status,headers});
+      }
+      if ((path === "/v2/catalog" || path === "/v2/game") && method === "GET") {
+        const {repoSlug, branch} = getRepoConfig(env);
+        const base = `https://raw.githubusercontent.com/${repoSlug}/${branch}/index/`;
+        const fetchGame = async id => {
+          const res = await fetchImpl(base+"games/"+await gameIndexFilename(id));
+          if(res.status===404) return [];
+          if(!res.ok) throw new Error("catalog unavailable");
+          return (await res.json()).packs || [];
+        };
+        try {
+          if(path==="/v2/game") {
+            const id=url.searchParams.get("game")||"";
+            if(!id || id.length>160) return errorResponse("Invalid game",400);
+            return jsonResponse({packs:await visiblePacks(env,id,await fetchGame(id))});
+          }
+          const res=await fetchImpl(base+"catalog.json");
+          if(!res.ok) return errorResponse("تعذر جلب فهرس الألعاب.",502);
+          return jsonResponse(await visibleGames(env,await res.json(),fetchGame));
+        } catch { return errorResponse("تعذر جلب فهرس الألعاب.",503); }
+      }
+      if (path.startsWith("/v2/")) {
+        return projectApi(request,env,ctx,{start:handleGithubStart,poll:handleGithubPoll,fetchImpl,
+          async allowPublic(uid) {
+            const {repoSlug,branch} = getRepoConfig(env);
+            const result=await fetchImpl(`https://raw.githubusercontent.com/${repoSlug}/${branch}/config/authors.json`);
+            if (!result.ok) throw new InputError("تعذر التحقق من سياسة النشر.",503);
+            const policy=await result.json();
+            const tier=policy.authors?.[String(uid)]?.trust_tier || "new";
+            if (tier==="banned" || (!policy.auto_publish_new_authors && !["trusted","moderator"].includes(tier))) throw new InputError("النشر غير متاح لهذا الحساب.",403);
+          }
+        });
+      }
 
       if (method === "GET" && path === "/healthz") {
         const { repoSlug, branch } = getRepoConfig(env);
@@ -988,6 +1058,9 @@ export function createWorkerHandler({ fetchImpl = globalThis.fetch.bind(globalTh
       const downloadMatch = path.match(/^\/v1\/packs\/([^/]+)\/download$/);
       if (method === "GET" && downloadMatch) {
         return handleDownloadPack(request, env, fetchImpl, downloadMatch[1]);
+      }
+      if (env.COMMUNITY_READ_ONLY==="true" && method==="POST" && (path==="/v1/packs" || /^\/v1\/packs\/[^/]+\/versions$/.test(path))) {
+        return errorResponse("النشر متوقف للصيانة.",503);
       }
       if (method === "POST" && path === "/v1/packs") {
         return handlePublishSubmission(request, env, fetchImpl, "");

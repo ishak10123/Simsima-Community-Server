@@ -2,6 +2,19 @@ name = "simsima-community-gateway"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
 
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "PROJECTS"
+database_name = "simsima-community-projects"
+database_id = "806faa24-957a-4210-9b57-cf54b1e0d6d2"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
 # Create once with: npx wrangler kv namespace create AUTH_KV
 # Then replace `id` below with the printed namespace ID before `npx wrangler deploy`.
 [[kv_namespaces]]
@@ -9,6 +22,8 @@ binding = "AUTH_KV"
 id = "55989b17146641f0814fa44782f16f3b"
 
 [vars]
+SUPABASE_URL = "https://chuyaghdohcbrmrgfrbc.supabase.co"
+SUPABASE_BUCKET = "simsima-private-test"
 SIMSIMA_PACKS_REPO = "ishak10123/Simsima-Community-Packs"
 SIMSIMA_PACKS_BRANCH = "main"
 SIMSIMA_STAGING_RELEASE_ID = "466711260"
@@ -18,4 +33,5 @@ SIMSIMA_MAX_PACK_BYTES = "16777216"
 # - SIMSIMA_GITHUB_CLIENT_ID
 # - SIMSIMA_GITHUB_CLIENT_SECRET
 # - SIMSIMA_SESSION_SECRET
+# - SUPABASE_STORAGE_KEY (dedicated sb_secret_ backend key)
 # - SIMSIMA_REPO_TOKEN   (Fine-grained PAT or installation token scoped to Simsima-Community-Packs only: Contents R/W, Pull requests R/W, Issues W)
