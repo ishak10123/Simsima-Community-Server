@@ -2,6 +2,23 @@ name = "simsima-community-gateway"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
 
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "PROJECTS"
+database_name = "simsima-community-projects"
+database_id = "806faa24-957a-4210-9b57-cf54b1e0d6d2"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "simsima-community-project-files"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
 # Create once with: npx wrangler kv namespace create AUTH_KV
 # Then replace `id` below with the printed namespace ID before `npx wrangler deploy`.
 [[kv_namespaces]]
