@@ -1,5 +1,7 @@
 # Simsima Community Gateway (Cloudflare Worker)
 
+لتشغيل إصدار المجتمع المدمج باستخدام D1 وSupabase Storage اتبع [دليل النشر والرجوع](RELEASE_AR.md). الأوامر التالية تصف إعداد بوابة الحزم القديمة.
+
 بوابة خفيفة مجانية على Cloudflare Workers تُكمل تخزين الحزم والفهارس في مستودع [Simsima-Community-Packs](https://github.com/ishak10123/Simsima-Community-Packs):
 
 - **المصادقة عبر GitHub:** تبادل `code` باستخدام `SIMSIMA_GITHUB_CLIENT_SECRET` دون تخزين رمز GitHub إطلاقًا، وإصدار رمز جلسة موقّع (`HMAC-SHA256`).

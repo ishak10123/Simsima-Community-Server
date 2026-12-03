@@ -1,4 +1,5 @@
 import { InputError, readLimited, validatePack } from "./pack.js";
+import { privateFiles } from "./storage.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 const json = (body, status = 200, headers = {}) =>
@@ -113,10 +114,16 @@ async function webAuth(path, request, env, handlers) {
   });
 }
 
-async function fileResponse(env, version) {
-  const object = await env.FILES.get(version.object_key);
-  if (!object) fail("ملف الإصدار غير متاح حاليًا.", 503);
-  return new Response(object.body, {
+async function versionBytes(files, version) {
+  const file = await files.get(version.object_key);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length !== version.bytes || await digest(bytes) !== version.digest)
+    fail("تعذر التحقق من سلامة ملف الإصدار.", 503);
+  return bytes;
+}
+
+async function fileResponse(files, version) {
+  return new Response(await versionBytes(files, version), {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
@@ -129,7 +136,7 @@ async function fileResponse(env, version) {
   });
 }
 
-async function addVersion(request, env, project) {
+async function addVersion(request, env, project, files) {
   const key = request.headers.get("idempotency-key") || "";
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) fail("معرّف طلب الرفع غير صالح.", 400);
   const bytes = validatePack(
@@ -158,7 +165,7 @@ async function addVersion(request, env, project) {
     .prepare("INSERT INTO file_gc(object_key,due) VALUES(?,unixepoch()+3600)")
     .bind(objectKey)
     .run();
-  await env.FILES.put(objectKey, bytes);
+  await files.put(objectKey, bytes);
   try {
     const [insert, , existing] = await db.batch([
       db
@@ -263,7 +270,7 @@ async function publications(db, after) {
   return json({ items, next: items.length === 100 ? items.at(-1).id : null });
 }
 
-async function projectExport(env, project, versions) {
+async function projectExport(files, project, versions) {
   const encode = new TextEncoder();
   const meta = {
     format: "simsima.community_project",
@@ -274,13 +281,11 @@ async function projectExport(env, project, versions) {
   async function* chunks() {
     yield encode.encode(JSON.stringify(meta).slice(0, -1) + ',"versions":[');
     for (const [i, v] of versions.entries()) {
-      const obj = await env.FILES.get(v.object_key);
-      if (!obj) throw new Error("Missing version");
       const info = { number: v.number, sha256: v.digest, created: v.created };
       yield encode.encode(
         (i ? "," : "") + JSON.stringify(info).slice(0, -1) + ',"pack":',
       );
-      yield new Uint8Array(await obj.arrayBuffer());
+      yield await versionBytes(files, v);
       yield encode.encode("}");
     }
     yield encode.encode("]}");
@@ -306,15 +311,16 @@ async function projectExport(env, project, versions) {
   });
 }
 
-export async function cleanupFiles(env) {
+export async function cleanupFiles(env, fetchImpl) {
   const db = env.PROJECTS;
   await db.prepare("DELETE FROM upload_usage WHERE day<unixepoch()/86400").run();
   await db.prepare("DELETE FROM web_sessions WHERE expiry<unixepoch()").run();
+  if (env.COMMUNITY_READ_ONLY === "true") return;
   const { results } = await db
     .prepare("SELECT object_key FROM file_gc WHERE due<=unixepoch() LIMIT 50")
     .all();
   for (const { object_key } of results) {
-    await env.FILES.delete(object_key);
+    await privateFiles(env, fetchImpl).delete(object_key);
     await db
       .prepare("DELETE FROM file_gc WHERE object_key=?")
       .bind(object_key)
@@ -328,7 +334,7 @@ export async function projectApi(request, env, ctx, services) {
     method = request.method,
     db = env.PROJECTS;
   try {
-    if (!db || !env.FILES) fail("تخزين المجتمع غير متاح حاليًا.", 503);
+    if (!db) fail("تخزين المجتمع غير متاح حاليًا.", 503);
     if (method !== "GET" && request.headers.get("origin") !== url.origin)
       fail("مصدر الطلب غير مسموح.", 403);
     if (
@@ -352,7 +358,7 @@ export async function projectApi(request, env, ctx, services) {
         .bind(await digest(body.token))
         .first();
       if (!v) missing();
-      return await fileResponse(env, v);
+      return await fileResponse(privateFiles(env, services.fetchImpl), v);
     }
     const author = await authorOf(request, db);
     if (path === "/v2/me" && method === "GET")
@@ -420,7 +426,7 @@ export async function projectApi(request, env, ctx, services) {
         .bind(id, Number(number))
         .first();
       if (!v) missing();
-      return await fileResponse(env, v);
+      return await fileResponse(privateFiles(env, services.fetchImpl), v);
     }
     if (!owner || number) missing();
     if (!action && method === "DELETE") {
@@ -442,7 +448,7 @@ export async function projectApi(request, env, ctx, services) {
       return json({ ok: true });
     }
     if (action === "versions" && method === "POST")
-      return await addVersion(request, env, project);
+      return await addVersion(request, env, project, privateFiles(env, services.fetchImpl));
     if (action === "visibility" && method === "POST")
       return await setVisibility(request, env, project, ctx, services);
     if (method === "GET" && (!action || action === "export")) {
@@ -451,7 +457,7 @@ export async function projectApi(request, env, ctx, services) {
         .bind(id)
         .all();
       if (action === "export")
-        return await projectExport(env, project, results);
+        return await projectExport(privateFiles(env, services.fetchImpl), project, results);
       return json({
         title: project.title,
         game_id: project.game_id,

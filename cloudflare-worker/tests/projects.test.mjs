@@ -17,7 +17,6 @@ test("two accounts, immutable versions, private downloads, revocation and public
     modules: true,
     script: "export default {fetch(){return new Response('ok')}}",
     d1Databases: ["PROJECTS"],
-    r2Buckets: ["FILES"],
     kvNamespaces: ["AUTH_KV"],
   });
   t.after(() => mf.dispose());
@@ -26,12 +25,44 @@ test("two accounts, immutable versions, private downloads, revocation and public
     SIMSIMA_GITHUB_CLIENT_ID: "fixture",
     SIMSIMA_GITHUB_CLIENT_SECRET: "fixture",
     SIMSIMA_SESSION_SECRET: "only-a-local-test-signing-key",
+    SUPABASE_URL: "https://trial.supabase.co",
+    SUPABASE_BUCKET: "private-test",
+    SUPABASE_STORAGE_KEY: "sb_secret_test-fixture",
   });
   let identity = 1;
   let cachedPacks = [];
+  const objects = new Map();
+  let storageUnavailable = false;
+  let publicBucket = false;
   const worker = createWorkerHandler({
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const url = String(input);
+      if (url.startsWith(env.SUPABASE_URL + "/")) {
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get("apikey"), env.SUPABASE_STORAGE_KEY);
+        assert.equal(headers.has("authorization"), false);
+        assert.equal(init.redirect, "error");
+        if (storageUnavailable) return new Response(null, { status: 503 });
+        const path = new URL(url).pathname;
+        if (path === "/storage/v1/bucket/private-test") return Response.json({ id: "private-test", public: publicBucket });
+        if (init.method === "DELETE") {
+          assert.equal(path, "/storage/v1/object/private-test");
+          for (const key of JSON.parse(init.body).prefixes) objects.delete(key);
+          return Response.json([]);
+        }
+        const prefix = init.method === "POST"
+          ? "/storage/v1/object/private-test/" : "/storage/v1/object/authenticated/private-test/";
+        assert.ok(path.startsWith(prefix));
+        const key = path.slice(prefix.length);
+        assert.match(key, /^versions\/[a-f0-9-]{36}$/);
+        if (init.method === "POST") {
+          assert.equal(headers.get("x-upsert"), "false");
+          assert.ok(!objects.has(key));
+          objects.set(key, new Uint8Array(init.body));
+          return Response.json({ Key: key });
+        }
+        return objects.has(key) ? new Response(objects.get(key)) : new Response(null, { status: 404 });
+      }
       if (url.endsWith("/index/catalog.json"))
         return Response.json({
           games: cachedPacks.length
@@ -119,7 +150,19 @@ test("two accounts, immutable versions, private downloads, revocation and public
     path = "/v2/projects/" + id;
   const upload = (pack, key) =>
     call(path + "/versions", "POST", pack, alice, { "Idempotency-Key": key });
+  storageUnavailable = true;
+  assert.equal((await upload(payload, "first-upload")).status, 503);
+  assert.deepEqual((await (await call(path, "GET", undefined, alice)).json()).versions, []);
+  storageUnavailable = false;
+  publicBucket = true;
+  assert.equal((await upload(payload, "first-upload")).status, 503);
+  assert.equal(objects.size, 0);
+  publicBucket = false;
   assert.equal((await upload(payload, "first-upload")).status, 201);
+  const [firstKey, original] = objects.entries().next().value;
+  objects.set(firstKey, new Uint8Array(original.length));
+  assert.equal((await call(path + "/versions/1/file", "GET", undefined, alice)).status, 503);
+  objects.set(firstKey, original);
   assert.equal((await upload(payload, "first-upload")).status, 200);
   assert.equal(
     (await upload({ ...payload, game: { game_id: "other" } }, "wrong-game"))
@@ -168,6 +211,12 @@ test("two accounts, immutable versions, private downloads, revocation and public
   ).json();
   const shared = () => call("/v2/shared", "POST", { token: share.token });
   assert.equal((await shared()).status, 200);
+  const rotated = await (await call(path + "/visibility", "POST",
+    { visibility: "unlisted", version: 1 }, alice)).json();
+  assert.notEqual(rotated.token, share.token);
+  assert.equal((await shared()).status, 404);
+  const currentLink = () => call("/v2/shared", "POST", { token: rotated.token });
+  assert.equal((await currentLink()).status, 200);
   assert.equal(
     (await call(path + "/versions/1/file", "GET", undefined, bob)).status,
     404,
@@ -178,6 +227,11 @@ test("two accounts, immutable versions, private downloads, revocation and public
     200,
   );
   assert.equal((await shared()).status, 404);
+  assert.equal((await currentLink()).status, 404);
+  assert.equal((await call(path + "/visibility", "POST",
+    { visibility: "public", version: 1, public_consent: true }, bob)).status, 404);
+  assert.equal((await call(path + "/visibility", "POST",
+    { visibility: "public", version: 1 }, alice)).status, 422);
   assert.equal(
     (
       await call(
@@ -247,6 +301,18 @@ test("two accounts, immutable versions, private downloads, revocation and public
   );
   delete env.COMMUNITY_READ_ONLY;
   assert.equal((await call(path, "DELETE", undefined, alice)).status, 200);
+  await env.PROJECTS.prepare("UPDATE file_gc SET due=0").run();
+  let cleanup;
+  const schedule = () => worker.scheduled({}, env, {waitUntil(task) { cleanup = task; }});
+  storageUnavailable = true;
+  await schedule();
+  await assert.rejects(cleanup);
+  assert.ok(objects.size > 0);
+  storageUnavailable = false;
+  await schedule();
+  await cleanup;
+  assert.equal(objects.size, 0);
+  assert.equal((await env.PROJECTS.prepare("SELECT COUNT(*) AS n FROM file_gc").first()).n, 0);
   assert.equal((await call(path + "/versions/1/file")).status, 404);
   assert.deepEqual((await (await call("/v2/game?game=demo")).json()).packs, []);
   assert.deepEqual((await (await call("/v2/catalog")).json()).games, []);

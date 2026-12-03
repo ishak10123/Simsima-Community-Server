@@ -982,7 +982,7 @@ async function handleReportPack(request, env, fetchImpl, encodedPackId) {
 export function createWorkerHandler({ fetchImpl = globalThis.fetch.bind(globalThis) } = {}) {
   return {
     async scheduled(event, env, ctx) {
-      if (env.PROJECTS && env.FILES) ctx.waitUntil(cleanupFiles(env));
+      if (env.PROJECTS) ctx.waitUntil(cleanupFiles(env, fetchImpl));
     },
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
