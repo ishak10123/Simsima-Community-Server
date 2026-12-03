@@ -8,17 +8,23 @@ $env:WRANGLER_LOG_SANITIZE = 'true'
 $env:WRANGLER_LOG_PATH = Join-Path ([IO.Path]::GetTempPath()) 'NUL.log'
 $stateFile = Join-Path (Resolve-Path '.wrangler').Path ('storage-stage-' + $ExpectedVersion + '.json')
 function Write-StageState([string]$state) {
-    @{ state = $state; candidate = $ExpectedVersion.ToString() } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $stateFile
+    @{ state = $state; step = $step; candidate = $ExpectedVersion.ToString() } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $stateFile
 }
+$step = 'input'
 Write-StageState 'waiting-for-key'
 try {
     $Host.UI.RawUI.WindowTitle = 'Simsima - private storage setup'
     Write-Host 'Paste the Supabase backend secret for simsima-storage-test and press Enter.'
     Write-Host 'Input is hidden. Only a new test object will be written and deleted.'
-    $protected = Read-Host 'SUPABASE_STORAGE_KEY' -AsSecureString
-    $credential = [PSCredential]::new('storage', $protected)
-    $key = $credential.GetNetworkCredential().Password.Trim()
-    if ($key -notmatch '^sb_secret_[a-zA-Z0-9_-]+$') { throw 'Expected a Supabase backend secret key.' }
+    while ($true) {
+        $protected = Read-Host 'SUPABASE_STORAGE_KEY' -AsSecureString
+        $credential = [PSCredential]::new('storage', $protected)
+        $key = $credential.GetNetworkCredential().Password.Trim()
+        if ($key -match '^sb_secret_[a-zA-Z0-9_-]+$') { break }
+        $protected.Dispose()
+        Write-Host 'Copy the full value beginning with sb_secret_ from Settings > API Keys > Secret keys. Press Ctrl+C to cancel.'
+    }
+    $step = 'private-storage-test'
     Write-StageState 'checking-private-storage'
     try {
         $env:SUPABASE_STORAGE_KEY = $key
@@ -27,12 +33,14 @@ try {
     } finally {
         Remove-Item Env:SUPABASE_STORAGE_KEY -ErrorAction SilentlyContinue
     }
+    $step = 'verify-preview-version'
     $raw = & node $wrangler versions list --json
     if ($LASTEXITCODE -ne 0) { throw 'Could not check the staged Worker.' }
     $versions = @(($raw -join [Environment]::NewLine | ConvertFrom-Json) | Sort-Object { [int]$_.number } -Descending)
     if ($versions.Count -eq 0 -or $versions[0].id -ne $ExpectedVersion.ToString()) {
         throw 'The latest Worker is not the expected candidate. Nothing was promoted.'
     }
+    $step = 'stage-cloudflare-secret'
     $key | & node $wrangler versions secret put SUPABASE_STORAGE_KEY --tag supabase-storage-verified
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the secret.' }
     Write-StageState 'verified-key-staged'
