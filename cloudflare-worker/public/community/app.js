@@ -133,7 +133,11 @@ async function show(which) {
     document
       .querySelector("#" + name)
       .setAttribute("aria-current", name === which ? "page" : "false");
-  view.append(el("h1", which === "explore" ? "استكشاف التعريبات" : "مساحتي"));
+  const hero = el("div", undefined, "hero " + which);
+  const heading = el("div", undefined, "hero-copy");
+  heading.append(el("h1", which === "explore" ? "اكتشف ألعابك بالعربية" : "مساحتي"));
+  hero.append(heading);
+  view.append(hero);
   try {
     if (which === "explore") await explore(stamp);
     else await mine(stamp);
@@ -147,8 +151,11 @@ async function explore(stamp) {
   search.type = "search";
   search.placeholder = "ابحث باسم اللعبة أو معرّفها";
   search.setAttribute("aria-label", search.placeholder);
-  const list = el("div");
-  view.append(search, list);
+  const toolbar = el("div", undefined, "library-head");
+  const title = el("h2", "مكتبة التعريبات");
+  const list = el("div", undefined, "library");
+  toolbar.append(title, search);
+  view.append(toolbar, list);
   const { games } = await (await api("/v2/catalog")).json();
   if (stamp !== epoch) return;
   const draw = () => {
@@ -157,8 +164,13 @@ async function explore(stamp) {
     for (const g of games.filter((g) =>
       (g.game_name + " " + g.game_id).toLowerCase().includes(needle),
     )) {
-      const card = row(g.game_name || g.game_id, g.packs_count + " تعريب");
-      card.append(act("عرض التعريبات", () => game(g)));
+      const card = el("button", undefined, "game-card");
+      const monogram = el("span", (g.game_name || g.game_id).trim().slice(0, 1).toUpperCase(), "game-mark");
+      monogram.setAttribute("aria-hidden", "true");
+      const info = el("span", undefined, "game-info");
+      info.append(el("strong", g.game_name || g.game_id), el("small", g.packs_count + " تعريب"));
+      card.append(monogram, info, el("span", "←", "arrow"));
+      card.onclick = () => game(g).catch(e => note(e.message));
       list.append(card);
     }
     if (!list.childElementCount)
@@ -167,7 +179,14 @@ async function explore(stamp) {
   search.oninput = draw;
   draw();
   const selected = games.find((g) => g.game_id === params.get("game"));
-  if (selected) await game(selected);
+  if (selected) {
+    const shortcuts = view.querySelector(".hero-copy");
+    shortcuts.append(act("تعريبات " + (selected.game_name || selected.game_id), () => game(selected), "hero-action"));
+  } else if (params.get("memory") === "1" && params.get("game")) {
+    const shortcut = link("مراجعة تعريب لعبتي", "/community/memory?tool=review");
+    shortcut.classList.add("hero-action");
+    view.querySelector(".hero-copy").append(shortcut);
+  }
 }
 async function game(g) {
   const stamp = ++epoch;
@@ -235,18 +254,42 @@ async function game(g) {
   }
 }
 async function mine(stamp) {
+  const hero = view.querySelector(".hero-copy");
+  if (params.get("memory") === "1") {
+    const tools = el("div", undefined, "workspace");
+    for (const [id, label, glyph] of [
+      ["review", "مراجعة الجمل", "أ"],
+      ["imports", "استيراد حزمة", "↓"],
+      ["exports", "تصدير حزمة", "↑"],
+    ]) {
+      const entry = link(label, "/community/memory?tool=" + id);
+      entry.className = "tool-link";
+      const icon = el("i", glyph);
+      icon.setAttribute("aria-hidden", "true");
+      entry.prepend(icon);
+      tools.append(entry);
+    }
+    view.append(el("h2", "ذاكرة اللعبة على جهازك"), tools);
+  }
+  view.append(el("h2", "مشاريعي"));
   if (!signedIn) {
-    view.append(
+    const empty = el("article", undefined, "empty");
+    empty.append(
       el("p", "سجّل الدخول لحفظ تعريبك وإدارة إصداراته."),
       act("تسجيل الدخول عبر GitHub", login, "primary"),
     );
+    view.append(empty);
     return;
   }
   const create = act("رفع تعريب جديد", () => uploadForm(null), "primary");
-  view.append(create);
+  hero.append(create);
   const data = await (await api("/v2/projects")).json();
   if (stamp !== epoch) return;
-  if (!data.projects.length) view.append(el("p", "ليس لديك مشاريع بعد."));
+  if (!data.projects.length) {
+    const empty = row("مساحة لمشروعك الأول", "ارفع حزمة التعريب لتحفظ إصداراتها وتختار من يستطيع تنزيلها.");
+    empty.className = "empty";
+    view.append(empty);
+  }
   for (const p of data.projects) {
     const card = row(p.title, vis[p.visibility] + " · " + p.game_id);
     card.append(act("فتح المشروع", () => project(p.id)));
